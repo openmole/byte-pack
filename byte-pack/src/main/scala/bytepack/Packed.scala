@@ -24,5 +24,6 @@ object Packed:
   extension [T](p: Packed[T])
     inline def toIArray: IArray[Byte] = p
     inline def unsafeArray = p.toIArray.unsafeArray
+    inline def unpack(using pack: Pack[T]) = Pack.unpack(p)
 
 opaque type Packed[T] = IArray[Byte]
