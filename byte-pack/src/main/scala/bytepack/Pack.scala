@@ -86,7 +86,7 @@ object Pack:
     def pack(e: Option[T], b: ByteBuffer): Unit =
       e match
         case Some(e) => b.put(sm.ordinal(e).toByte)
-        case None => b.put(-1.toByte)
+        case None => b.put((-1).toByte)
 
     def size: Int = 1
 
@@ -132,42 +132,42 @@ object Pack:
   def size[T: Pack] = summon[Pack[T]].size
 
   object Mutation:
-    inline given Conversion[Array[Byte] => Unit, Mutation] = identity
+    inline def apply[T](f: Array[Byte] => Unit): Mutation[T] = f
 
-  opaque type Mutation = Array[Byte] => Unit
+  opaque type Mutation[T] = Array[Byte] => Unit
 
-  extension (m: Mutation)
-    def apply(p: IArray[Byte]) = modify(p, m)
+  extension [T] (m: Mutation[T])
+    def apply(p: Packed[T]): Packed[T] = modify(p, m)
 
-  trait Accessor[T]:
-    def set(v: T): Mutation
-    def modify(f: T => T): Mutation
-    def get: Get[T]
+  trait Accessor[F, T]:
+    def set(v: T): Mutation[F]
+    def modify(f: T => T): Mutation[F]
+    def get: Get[F, T]
 
   def access[From]: MkAccessorField[From] = new MkAccessorField[From]
 
-  def modify(p: IArray[Byte], mutation: Mutation*): IArray[Byte] =
-    val arr = p.toArray
+  def modify[F, T](p: Packed[F], mutation: Mutation[T]*): Packed[F] =
+    val arr = p.toIArray.toArray
     mutation.foreach: m =>
       m(arr)
-    IArray.unsafeFromArray(arr)
+    Packed[F](IArray.unsafeFromArray(arr))
 
   object Get:
-    inline given [T]: Conversion[IArray[Byte] => T, Get[T]] = identity
+    inline def apply[F, T](f: Packed[F] => T): Get[F, T] = f
 
-  opaque type Get[T] = IArray[Byte] => T
+  opaque type Get[F, T] = Packed[F] => T
 
-  extension [T](a: Get[T])
-    def apply(h: IArray[Byte]) = a(h)
+  extension [F, T](a: Get[F, T])
+    def apply(h: Packed[F]): T = a(h)
 
-  def packProduct[T](p: Mirror.ProductOf[T], elems: => Array[Pack[_]]): Pack[T] & PackProduct[T] =
-    inline def packElement(elem: Pack[_])(x: Any, b: ByteBuffer): Unit =
+  def packProduct[T](p: Mirror.ProductOf[T], elems: => Array[Pack[?]]): Pack[T] & PackProduct[T] =
+    inline def packElement(elem: Pack[?])(x: Any, b: ByteBuffer): Unit =
       elem.asInstanceOf[Pack[Any]].pack(x, b)
 
-    inline def unpackElement(elem: Pack[_])(index: Int, b: IArray[Byte]): Any =
+    inline def unpackElement(elem: Pack[?])(index: Int, b: IArray[Byte]): Any =
       elem.asInstanceOf[Pack[Any]].unpack(index, b)
 
-    inline def iterator[T](p: T) = p.asInstanceOf[Product].productIterator
+    inline def iterator(p: T) = p.asInstanceOf[Product].productIterator
 
     lazy val indexValue =
       var total = 0
@@ -183,7 +183,7 @@ object Pack:
           case (e, elem) =>
             packElement(elem)(e, b)
 
-      lazy val size = elems.map(_.size).sum
+      lazy val size: Int = elems.map(_.size).sum
 
       def unpack(index: Int, b: IArray[Byte]): T =
         val length = elems.length
@@ -199,7 +199,7 @@ object Pack:
 
       inline def index(i: Int): Int = indexValue(i)
 
-  inline def summonAll[T <: Tuple](buffer: mutable.ArrayBuffer[Pack[_]]): Array[Pack[_]] =
+  inline def summonAll[T <: Tuple](buffer: mutable.ArrayBuffer[Pack[?]]): Array[Pack[?]] =
     inline erasedValue[T] match
       case _: EmptyTuple => buffer.toArray
       case _: (t *: ts) =>
@@ -207,7 +207,7 @@ object Pack:
         summonAll[ts](buffer)
 
   inline def derivedProduct[T](using m: Mirror.ProductOf[T]): PackProduct[T] =
-    lazy val elems = summonAll[m.MirroredElemTypes](new mutable.ArrayBuffer[Pack[_]](100))
+    lazy val elems = summonAll[m.MirroredElemTypes](new mutable.ArrayBuffer[Pack[?]](100))
     packProduct(m, elems)
 
   inline given derived[T](using m: Mirror.ProductOf[T]): PackProduct[T] = ${ PackMacro.derivedImpl[T]('m) }

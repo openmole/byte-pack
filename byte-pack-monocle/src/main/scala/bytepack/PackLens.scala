@@ -24,7 +24,7 @@ object PackLens:
   class MkLens[From]:
     transparent inline def apply[To](inline f: From => To) =
       val access = Pack.access[From](f)
-      Lens[IArray[Byte], To](access.get.apply)(t => b => access.set(t)(b))
+      Lens[Packed[From], To](access.get.apply)(t => b => access.set(t)(b))
 
   inline def apply[From] = new MkLens[From]
 

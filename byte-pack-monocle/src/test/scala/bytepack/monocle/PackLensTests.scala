@@ -40,7 +40,7 @@ class PackLensTests extends AnyFunSuite:
 
     val iso = Pack.iso[UpperClass]
 
-    val packed: IArray[Byte] = iso.get(p)
+    val packed: Packed[UpperClass] = iso.get(p)
     assert(p == iso.reverse.get(packed))
 
 

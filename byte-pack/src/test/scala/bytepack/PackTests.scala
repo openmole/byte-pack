@@ -55,7 +55,7 @@ class PackTests extends AnyFunSuite:
     val p = UpperClass(TestClass(9, 8.0, En.V2, None, Some(En.V1)), 8.toByte)
     val packed = Pack.pack(p)
     assert(Pack.indexOf[UpperClass](1) == 11)
-    assert(packed(Pack.indexOf[UpperClass](1)) == 8.toByte)
+    assert(packed.toIArray(Pack.indexOf[UpperClass](1)) == 8.toByte)
     assert(Pack.indexOf[UpperClass](_.j) == 11)
 
   test("Modify should work"):
@@ -75,7 +75,7 @@ class PackTests extends AnyFunSuite:
   test("Booleans should be packed"):
     val b: Boolean = false
     val packedB = Pack.pack(b)
-    assert(packedB.length == 1)
+    assert(packedB.toIArray.length == 1)
     assert(!Pack.unpack[Boolean](packedB))
 
     case class TestBoolean(b: Boolean, i: Int, b2: Boolean, b3: Boolean)
@@ -86,7 +86,7 @@ class PackTests extends AnyFunSuite:
     val tab = TestAllBoolean(true, false, true)
 
     assert(Pack.unpack[TestAllBoolean](Pack.pack(tab)) == tab)
-    assert(Pack.pack(tab).size == 1)
+    assert(Pack.pack(tab).toIArray.length == 1)
 
 
 
@@ -94,4 +94,4 @@ class PackTests extends AnyFunSuite:
     val tlab = TestLongAllBoolean(true, false, true, false, true, true, false, false, true)
 
     assert(Pack.unpack[TestLongAllBoolean](Pack.pack(tlab)) == tlab)
-    assert(Pack.pack(tlab).size == 2)
+    assert(Pack.pack(tlab).toIArray.length == 2)

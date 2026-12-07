@@ -77,9 +77,9 @@ object PackMacro:
       case _ => '{ ${Expr.ofSeq(codes)}.sum }
 
   class MkAccessorField[From]:
-    transparent inline def apply[To](inline lambda: From => To): Accessor[To] = ${ modifyFieldImpl[From, To]('{ lambda }) }
+    transparent inline def apply[To](inline lambda: From => To): Accessor[From, To] = ${ modifyFieldImpl[From, To]('{ lambda }) }
 
-  def modifyFieldImpl[F, T](f: Expr[F => T])(using quotes: Quotes, tpef: Type[F], tpeT: Type[T]): Expr[Accessor[T]] =
+  def modifyFieldImpl[F, T](f: Expr[F => T])(using quotes: Quotes, tpef: Type[F], tpeT: Type[T]): Expr[Accessor[F, T]] =
     import quotes.*
     import quotes.reflect.*
 
@@ -93,12 +93,13 @@ object PackMacro:
       val index = Pack.indexOf[F]($f)
       val packer = Pack.pack[T]
 
-      new Accessor[T]:
-        def set(t: T): Mutation =
+      new Accessor[F, T]:
+        def set(t: T): Mutation[F] = Mutation:
           val packedT = packer(t).toIArray
           (b: Array[Byte]) => System.arraycopy(packedT, 0, b, index, packTValue.size)
-        def get: Get[T] = b => packTValue.unpack(index, b)
-        def modify(f: T => T): Mutation =
+        def get: Get[F, T] = Get:
+          b => packTValue.unpack(index, b.toIArray)
+        def modify(f: T => T): Mutation[F] = Mutation:
           (b: Array[Byte]) =>
             val unpackT = packTValue.unpack(index, IArray.unsafeFromArray(b))
             val packedT = packer(f(unpackT)).unsafeArray
