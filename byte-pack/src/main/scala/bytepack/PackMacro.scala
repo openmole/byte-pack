@@ -44,10 +44,10 @@ object PackMacro:
 
 
   class MkFieldIndex[From]:
-    transparent inline def apply[To](inline lambda: From => To): Int = ${ fieldIndexImpl[From, To]('{lambda}) }
+    transparent inline def apply[To](inline lambda: From => To): FieldIndex = ${ fieldIndexImpl[From, To]('{lambda}) }
 
 
-  def fieldIndexImpl[F, T](f: Expr[F => T])(using quotes: Quotes, tpef: Type[F]): Expr[Int] =
+  def fieldIndexImpl[F, T](f: Expr[F => T])(using quotes: Quotes, tpef: Type[F]): Expr[FieldIndex] =
     // val term = f.show
     import quotes.*
     import quotes.reflect.*
@@ -61,20 +61,16 @@ object PackMacro:
       case Block(l, _) => l.flatMap(t => recur(t, selects))
       case _ => List()
 
-//    println(f.asTerm.show(using Printer.TreeStructure))
-//    println(recur(f.asTerm, List()))
-
     val selects = recur(f.asTerm, List())
 
-    val codes = fieldIndex(TypeRepr.of[F], selects, List()).toVector
+    val parts = fieldIndex(TypeRepr.of[F], selects, List())
 
-    codes.size match
-      case 0 => report.errorAndAbort(s"Improper expression, you should only provide a path to a field here")
-      case 1 => codes.head
-      case 2 => '{ ${codes(0)} + ${codes(1)} }
-      case 3 => '{ ${codes(0)} + ${codes(1)} + ${codes(2)} }
-      case 4 => '{ ${codes(0)} + ${codes(1)} + ${codes(2)} + ${codes(3)} }
-      case _ => '{ ${Expr.ofSeq(codes)}.sum }
+    if parts.isEmpty then report.errorAndAbort(s"Improper expression, you should only provide a path to a field here")
+    else
+      val total = sumExpr(parts.map(_._1))
+      parts.last._2 match
+        case Some(bit) => '{ FieldIndex.BooleanIndex($total, $bit) }
+        case None => '{ FieldIndex.Simple($total) }
 
   class MkAccessorField[From]:
     transparent inline def apply[To](inline lambda: From => To): Accessor[From, To] = ${ modifyFieldImpl[From, To]('{ lambda }) }
@@ -83,62 +79,70 @@ object PackMacro:
     import quotes.*
     import quotes.reflect.*
 
-    val packT =
-      Expr.summon[Pack[T]] match
-        case Some(p) => p
-        case None => report.errorAndAbort(s"Not found Pack for type ${tpeT}", f.asTerm.pos)
+    if TypeRepr.of[T] =:= TypeRepr.of[Boolean] then
+      '{
+        val index = Pack.indexOf[F]($f)
 
-    '{
-      given packTValue: Pack[T] = ${packT}
-      val index = Pack.indexOf[F]($f)
-      val packer = Pack.pack[T]
+        new Accessor[F, T]:
+          def set(t: T): Mutation[F] = Mutation:
+            (b: Array[Byte]) =>
+              index match
+                case FieldIndex.BooleanIndex(offset, bit) =>
+                  val mask = (1 << bit).toByte
+                  if t.asInstanceOf[Boolean] 
+                  then b(offset) = (b(offset) | mask).toByte
+                  else b(offset) = (b(offset) & ~mask).toByte
+                case FieldIndex.Simple(_) => throw new IllegalStateException(s"Boolean field should have a boolean index")
+          def get: Get[F, T] = Get:
+            b =>
+              index match
+                case FieldIndex.BooleanIndex(offset, bit) => ((b.toIArray(offset) & (1 << bit)) != 0).asInstanceOf[T]
+                case FieldIndex.Simple(_) => throw new IllegalStateException(s"Boolean field should have a boolean index")
+          def modify(f: T => T): Mutation[F] = Mutation:
+            (b: Array[Byte]) =>
+              index match
+                case FieldIndex.BooleanIndex(offset, bit) =>
+                  val mask = (1 << bit).toByte
+                  val current = ((b(offset) & (1 << bit)) != 0).asInstanceOf[T]
+                  if f(current).asInstanceOf[Boolean] then b(offset) = (b(offset) | mask).toByte
+                  else b(offset) = (b(offset) & ~mask).toByte
+                case FieldIndex.Simple(_) => throw new IllegalStateException(s"Boolean field should have a boolean index")
+      }
+    else
+      val packT =
+        Expr.summon[Pack[T]] match
+          case Some(p) => p
+          case None => report.errorAndAbort(s"Not found Pack for type ${tpeT}", f.asTerm.pos)
 
-      new Accessor[F, T]:
-        def set(t: T): Mutation[F] = Mutation:
-          val packedT = packer(t).toIArray
-          (b: Array[Byte]) => System.arraycopy(packedT, 0, b, index, packTValue.size)
-        def get: Get[F, T] = Get:
-          b => packTValue.unpack(index, b.toIArray)
-        def modify(f: T => T): Mutation[F] = Mutation:
-          (b: Array[Byte]) =>
-            val unpackT = packTValue.unpack(index, IArray.unsafeFromArray(b))
-            val packedT = packer(f(unpackT)).unsafeArray
-            System.arraycopy(packedT, 0, b, index, packTValue.size)
+      '{
+        given packTValue: Pack[T] = ${packT}
+        val index = Pack.indexOf[F]($f) match
+          case FieldIndex.Simple(offset) => offset
+          case FieldIndex.BooleanIndex(_, _) => throw new IllegalStateException(s"Non boolean field should have a simple index")
+        val packer = Pack.pack[T]
 
-    }
+        new Accessor[F, T]:
+          def set(t: T): Mutation[F] = Mutation:
+            val packedT = packer(t).toIArray
+            (b: Array[Byte]) => System.arraycopy(packedT, 0, b, index, packTValue.size)
+          def get: Get[F, T] = Get:
+            b => packTValue.unpack(index, b.toIArray)
+          def modify(f: T => T): Mutation[F] = Mutation:
+            (b: Array[Byte]) =>
+              val unpackT = packTValue.unpack(index, IArray.unsafeFromArray(b))
+              val packedT = packer(f(unpackT)).unsafeArray
+              System.arraycopy(packedT, 0, b, index, packTValue.size)
 
-  def fieldIndex(using quotes: Quotes)(tpe: quotes.reflect.TypeRepr, fieldNames: List[String], acc: List[Expr[Int]]): List[Expr[Int]] =
+      }
+
+  def fieldIndex(using quotes: Quotes)(tpe: quotes.reflect.TypeRepr, fieldNames: List[String], acc: List[(Expr[Int], Option[Expr[Int]])]): List[(Expr[Int], Option[Expr[Int]])] =
     import quotes.*
     import quotes.reflect.*
 
     fieldNames match
       case Nil => acc.reverse
       case fieldName :: tail =>
-        val packProduct =
-          tpe.asType match
-            case '[t] =>
-              Expr.summon[PackProduct[t]]
-
-        val index =
-          tpe.typeSymbol.caseFields.zipWithIndex.find((f, _) => f.name == fieldName) match
-            case Some(f) => f._2 //if p.flags.is(Flags.HasDefault)
-            case None => report.errorAndAbort(s"No field named ${fieldName} found in case class ${tpe}")
-
-        //   val field = source.head.dropWhile(_ != '.').drop(1)
-
-        val v = Expr(index)
-
-
-        val code =
-          tpe.asType match
-            case '[t] =>
-              Expr.summon[PackProduct[t]] match
-                case Some(pack) =>
-                  '{
-                    Pack.indexOf[t]($v)(using $pack)
-                  }
-                case None => report.errorAndAbort(s"No PackProduct type class defined for $tpe")
-
+        val code = fieldOffsetParts(tpe, fieldName)
         val fieldType = getFieldType(tpe, fieldName)
         fieldIndex(fieldType, tail, code :: acc)
 
@@ -189,41 +193,107 @@ object PackMacro:
       case FieldType(possiblyTypeArg) => swapWithSuppliedType(fromType, possiblyTypeArg)
       case _ => report.errorAndAbort(s"Couldn't find field type ${fromType.show} $fieldName)")
 
+  def isBoolean(using quotes: Quotes)(t: quotes.reflect.TypeRepr): Boolean =
+    import quotes.reflect.*
+    t =:= TypeRepr.of[Boolean]
+
+  def summonPack(using quotes: Quotes)(t: quotes.reflect.TypeRepr): Expr[Pack[?]] =
+    import quotes.reflect.*
+    t.asType match
+      case '[f] =>
+        Expr.summon[Pack[f]] match
+          case Some(p) => p.asExprOf[Pack[?]]
+          case None => report.errorAndAbort(s"Cannot find an instance of Pack[${t.show}]")
+
+  def sumExpr(using quotes: Quotes)(exprs: List[Expr[Int]]): Expr[Int] =
+    exprs.foldLeft(Expr(0): Expr[Int])((acc, e) => '{ $acc + $e })
+
+  def fieldOffsetParts(using quotes: Quotes)(tpe: quotes.reflect.TypeRepr, fieldName: String): (Expr[Int], Option[Expr[Int]]) =
+    import quotes.reflect.*
+    val names = tpe.typeSymbol.caseFields.map(_.name.trim)
+    val i = names.indexOf(fieldName.trim)
+    if i < 0 then report.errorAndAbort(s"No field named ${fieldName} found in case class ${tpe}")
+    val fieldTypes = names.map(n => getFieldType(tpe, n))
+    val nonBool = fieldTypes.zipWithIndex.collect { case (ft, k) if !isBoolean(ft) => (k, ft) }
+    val sizeExprs = nonBool.map { case (_, ft) =>
+      val pack = summonPack(ft)
+      '{ $pack.size }: Expr[Int]
+    }
+    if isBoolean(fieldTypes(i)) then
+      val q = fieldTypes.take(i).count(isBoolean)
+      ('{ ${ sumExpr(sizeExprs) } + ${ Expr(q / 8) } }, Some(Expr(q % 8)))
+    else
+      (sumExpr(sizeExprs.take(nonBool.indexWhere(_._1 == i))), None)
+
+  def fieldOffsetExpr(using quotes: Quotes)(tpe: quotes.reflect.TypeRepr, fieldName: String): Expr[FieldIndex] =
+    val (offset, bit) = fieldOffsetParts(tpe, fieldName)
+    bit match
+      case Some(b) => '{ FieldIndex.BooleanIndex($offset, $b) }
+      case None => '{ FieldIndex.Simple($offset) }
 
   def derivedImpl[T](using quotes: Quotes, tpe: Type[T])(m: Expr[Mirror.ProductOf[T]]): Expr[PackProduct[T]] =
     import quotes.reflect.*
 
-    val fieldTypes =
-      TypeRepr.of[T].typeSymbol.caseFields.map: f =>
-        f.tree match
-          case ValDef(_, tpt, _) => tpt.tpe
-          case _ => report.errorAndAbort(s"${TypeRepr.of[T].show} is not a case class")
+    val tpeT = TypeRepr.of[T]
+    val fieldNames = tpeT.typeSymbol.caseFields.map(_.name.trim)
+    val fieldTypes = fieldNames.map(getFieldType(tpeT, _))
+    val boolIndices = fieldTypes.zipWithIndex.collect { case (ft, i) if isBoolean(ft) => i }
+    val nonBool = fieldTypes.zipWithIndex.collect { case (ft, i) if !isBoolean(ft) => (i, ft) }
+    val packs = nonBool.map { case (_, ft) => summonPack(ft) }
+    val sizeExprs = packs.map(p => '{ $p.size }: Expr[Int])
+    val nonBoolSizeExpr = sumExpr(sizeExprs)
+    val boolByteSize = (boolIndices.size + 7) / 8
 
-    if fieldTypes.nonEmpty && fieldTypes.forall(_ =:= TypeRepr.of[Boolean]) then
-      val n = fieldTypes.size
-      val byteSize = (n + 7) / 8
-      '{
-        new Pack[T] with PackProduct[T]:
-          val mirror: Mirror.ProductOf[T] = $m
+    val indexExprs = fieldNames.map(n => fieldOffsetExpr(tpeT, n))
 
-          def size: Int = ${ Expr(byteSize) }
+    def packStmt(e: Expr[T], b: Expr[java.nio.ByteBuffer], field: Int, pack: Expr[Pack[?]]): Expr[Unit] =
+      '{ $pack.asInstanceOf[Pack[Any]].pack($e.asInstanceOf[Product].productElement(${ Expr(field) }), $b) }
 
-          def pack(e: T, b: java.nio.ByteBuffer): Unit =
-            val arr = new Array[Byte](size)
-            val it = e.asInstanceOf[Product].productIterator
-            var i = 0
-            while it.hasNext do
-              if it.next().asInstanceOf[Boolean] then
-                arr(i / 8) = (arr(i / 8) | (1 << (i % 8))).toByte
-              i = i + 1
-            b.put(arr)
+    def packBody(e: Expr[T], b: Expr[java.nio.ByteBuffer]): Expr[Unit] =
+      val stmts = nonBool.zip(packs).map { case ((field, _), pack) => packStmt(e, b, field, pack) }
+      val boolStmt: Expr[Unit] =
+        if boolIndices.isEmpty then '{ () }
+        else
+          '{
+            val arr = new Array[Byte](${ Expr(boolByteSize) })
+            val p = $e.asInstanceOf[Product]
+            val fields = ${ Expr.ofSeq(boolIndices.map(Expr(_))) }
+            var q = 0
+            while q < fields.length do
+              if p.productElement(fields(q)).asInstanceOf[Boolean] then
+                arr(q / 8) = (arr(q / 8) | (1 << (q % 8))).toByte
+              q = q + 1
+            $b.put(arr)
+          }
+      Expr.block(stmts :+ boolStmt, '{ () })
 
-          def unpack(index: Int, b: IArray[Byte]): T =
-            val values = Array.tabulate(${ Expr(n) }): i =>
-              (b(index + i / 8) & (1 << (i % 8))) != 0
-            mirror.fromProduct(Tuple.fromArray(values))
-
-          def index(i: Int): Int = i / 8
+    def valuesBody(index: Expr[Int], b: Expr[IArray[Byte]]): Expr[Array[Any]] =
+      val values = fieldTypes.zipWithIndex.map { case (ft, i) =>
+        if isBoolean(ft) then
+          val q = boolIndices.indexOf(i)
+          '{ ($b($index + $nonBoolSizeExpr + ${ Expr(q / 8) }) & ${ Expr(1 << (q % 8)) }) != 0 }.asExprOf[Any]
+        else
+          val p = nonBool.indexWhere(_._1 == i)
+          '{ ${ packs(p) }.asInstanceOf[Pack[Any]].unpack($index + ${ sumExpr(sizeExprs.take(p)) }, $b) }.asExprOf[Any]
       }
-    else
-      '{ Pack.derivedProduct[T](using $m) }
+      '{ Array[Any](${ Expr.ofSeq(values)}*) }
+
+    def indexBody(i: Expr[Int]): Expr[FieldIndex] =
+      indexExprs.zipWithIndex.foldRight('{ throw new IndexOutOfBoundsException($i) }: Expr[FieldIndex]) {
+        case ((e, k), acc) => '{ if $i == ${ Expr(k) } then $e else $acc }
+      }
+
+    '{
+      new Pack[T] with PackProduct[T]:
+        val mirror: Mirror.ProductOf[T] = $m
+
+        lazy val size: Int = ${ sumExpr(sizeExprs :+ Expr(boolByteSize)) }
+
+        def pack(e: T, b: java.nio.ByteBuffer): Unit = ${ packBody('e, 'b) }
+
+        def unpack(index: Int, b: IArray[Byte]): T =
+          val values = ${ valuesBody('index, 'b) }
+          mirror.fromProduct(Tuple.fromArray(values))
+
+        def index(i: Int): FieldIndex = ${ indexBody('i) }
+    }

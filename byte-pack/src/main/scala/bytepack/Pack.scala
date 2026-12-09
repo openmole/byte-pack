@@ -30,6 +30,15 @@ import scala.reflect.ClassTag
 
 export enumextensions.EnumMirror
 
+enum FieldIndex:
+  case Simple(offset: Int)
+  case BooleanIndex(offset: Int, bitOffset: Int)
+
+extension (f: FieldIndex)
+  def byteOffset: Int = f match
+    case FieldIndex.Simple(offset) => offset
+    case FieldIndex.BooleanIndex(offset, _) => offset
+
 object Pack:
   given Pack[Byte] with
     def pack(i: Byte, b: java.nio.ByteBuffer) = b.put(i)
@@ -197,7 +206,7 @@ object Pack:
 
         p.fromProduct(recurse(EmptyTuple, index, 0))
 
-      inline def index(i: Int): Int = indexValue(i)
+      inline def index(i: Int): FieldIndex = FieldIndex.Simple(indexValue(i))
 
   inline def summonAll[T <: Tuple](buffer: mutable.ArrayBuffer[Pack[?]]): Array[Pack[?]] =
     inline erasedValue[T] match
@@ -218,4 +227,4 @@ trait Pack[T]:
   def unpack(index: Int, b: IArray[Byte]): T
 
 trait PackProduct[T] extends Pack[T]:
-  def index(i: Int): Int
+  def index(i: Int): FieldIndex
